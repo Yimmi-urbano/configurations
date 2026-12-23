@@ -32,7 +32,9 @@ module.exports = {
         if (source === 'extra') await ChatbotAccount.updateOne({ domain }, { $inc: { credits: 1 } });
     },
     addTokens: (domain, month, { inputTokens = 0, outputTokens = 0 }) => addUsage(domain, month, { inputTokens, outputTokens }),
-    addEvent: (domain, month, field) => addUsage(domain, month, { [field]: 1 }),
+    addEvent: (domain, month, field, amount = 1) => addUsage(domain, month, { [field]: amount }),
+    listAccounts: () => ChatbotAccount.find().lean(),
+    listUsage: (months) => ChatbotUsage.find({ month: { $in: months } }).lean(),
     // Devuelve false si la referencia de pago ya se había registrado.
     addRecharge: async (domain, recharge) => {
         await ChatbotAccount.init();

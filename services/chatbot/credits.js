@@ -63,7 +63,7 @@ function createQuota({ store, now = Date.now, defaultIncluded = DEFAULT_MONTHLY_
         return null;
     }
 
-    const track = (domain, timeZone, field) => store.addEvent(domain, monthOf(now(), timeZone), field);
+    const track = (domain, timeZone, field, amount = 1) => store.addEvent(domain, monthOf(now(), timeZone), field, amount);
 
     return {
         track,

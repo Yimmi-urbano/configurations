@@ -8,6 +8,7 @@ const ChatbotUsageSchema = new mongoose.Schema({
     inputTokens: { type: Number, default: 0 },
     outputTokens: { type: Number, default: 0 },
     // Ventas empujadas desde el chat.
+    searches: { type: Number, default: 0 },
     cartAdds: { type: Number, default: 0 },
     checkouts: { type: Number, default: 0 },
 });

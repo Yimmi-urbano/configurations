@@ -6,6 +6,7 @@ const { encrypt, decrypt } = require('../services/chatbot/secrets');
 const { createOrchestrator, STRATEGIES } = require('../services/chatbot/orchestrator');
 const { cannedReply, createCatalog } = require('../services/chatbot/knowledge');
 const { createQuota, readPackages } = require('../services/chatbot/credits');
+const { platformStats } = require('../services/chatbot/stats');
 const { createRateLimiter } = require('../services/chatbot/rateLimit');
 const { createPlatformAuth } = require('../middlewares/platformAuthMiddleware');
 const { createStoreOwnerMiddleware } = require('../middlewares/storeOwnerMiddleware');
@@ -217,6 +218,10 @@ function createChatbotRouter(options = {}) {
         };
     };
 
+    router.get('/admin/stats', requirePlatform, handle(async (req, res) => {
+        res.json({ status: true, data: await platformStats({ store, now: options.now }) });
+    }));
+
     router.get('/admin/store', withDomain, requirePlatform, handle(async (req, res) => {
         res.json({ status: true, data: await platformStore(req.domain) });
     }));
@@ -288,7 +293,13 @@ function createChatbotRouter(options = {}) {
             const details = detailsFor(navigation.action, products, { symbol: config?.catalogo?.currency?.symbol || 'S/', showStock: config?.catalogo?.stock?.show_stock_quantity !== false });
             return { reply: details || navigation.reply, action: { ...navigation.action, collapse: !offer }, ...(offer ? { choices: [offer] } : {}) };
         };
-        const answerWith = (data) => res.json({ status: true, data });
+        // Cuenta cada vez que el bot lleva al cliente a un producto o a una búsqueda, sin demorar la respuesta.
+        const answerWith = (data) => {
+            if (data.action?.type === 'navigate' && /^\/(product\/|search\?)/.test(data.action.path)) {
+                quota.track(req.domain, config?.timeZone, 'searches').catch((error) => console.error('Búsquedas:', error.message));
+            }
+            return res.json({ status: true, data });
+        };
         if (req.body.button === true) {
             const data = byRules();
             if (data) return answerWith(data);
@@ -361,7 +372,9 @@ function createChatbotRouter(options = {}) {
         const [settings, account] = await Promise.all([store.getSettings(req.domain), store.getAccount(req.domain)]);
         if (!account?.allowed || !settings?.enabled) throw fail('El chat no está disponible en esta tienda.', 404);
         const config = await store.getConfig(req.domain);
-        await quota.track(req.domain, config?.timeZone, field);
+        // Al carrito se cuentan las unidades agregadas.
+        const amount = field === 'cartAdds' ? Math.min(Math.max(Math.trunc(Number(req.body.quantity)) || 1, 1), 999) : 1;
+        await quota.track(req.domain, config?.timeZone, field, amount);
         res.json({ status: true });
     }));
 

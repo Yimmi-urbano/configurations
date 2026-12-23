@@ -55,7 +55,7 @@ function memoryStore() {
         usage,
         getAccount: async (domain) => accounts.get(domain) || null,
         getUsage: async (domain, month) => usage.get(domain + month) || null,
-        addEvent: async (domain, month, field) => { const current = row(domain, month); current[field] = (current[field] || 0) + 1; },
+        addEvent: async (domain, month, field, amount = 1) => { const current = row(domain, month); current[field] = (current[field] || 0) + amount; },
         takeIncluded: async (domain, month, limit) => row(domain, month).included < limit && Boolean(row(domain, month).included += 1),
         takeCredit: async (domain, month) => {
             if (account(domain).credits < 1) return false;
@@ -193,4 +193,19 @@ test('si la IA falla no se descuenta el mensaje', async (t) => {
     await setStore(call);
     assert.strictEqual((await ask(call, 'que me recomiendas')).status, 503);
     assert.strictEqual((await call('/settings')).body.data.usage.used, 0);
+});
+
+test('cuenta los productos que el bot busca y las unidades que van al carrito', async (t) => {
+    const { server, call, memory } = await startApp();
+    t.after(() => server.close());
+    await setStore(call);
+
+    await call('/public/chat', { method: 'POST', token: null, body: { message: 'muéstrame el molde de tarta', button: true } });
+    await call('/public/event', { method: 'POST', token: null, body: { type: 'add', quantity: 6 } });
+    await call('/public/event', { method: 'POST', token: null, body: { type: 'add' } });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const [row] = [...memory.usage.values()];
+    assert.strictEqual(row.searches, 1);
+    assert.strictEqual(row.cartAdds, 7);
 });
