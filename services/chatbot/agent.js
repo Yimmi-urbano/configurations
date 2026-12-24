@@ -6,7 +6,7 @@ const { priceOf, sellable, productAction, cartResult, suggestionFor } = require(
 const MAX_CATALOG = 150;
 // Los códigos internos empiezan lejos de las medidas y cantidades: "molde 18" no debe leerse como el producto 18.
 const FIRST_CODE = 1001;
-const ACTIONS = ['answer', 'show_product', 'search', 'add_to_cart', 'remove_from_cart', 'set_quantity', 'show_cart', 'checkout', 'clear_cart', 'offers', 'ask_discount'];
+const ACTIONS = ['answer', 'show_product', 'search', 'add_to_cart', 'remove_from_cart', 'set_quantity', 'show_cart', 'checkout', 'clear_cart', 'offers', 'ask_discount', 'human'];
 
 // Condiciones de la tienda: si no están escritas, no se deja que la IA las suponga.
 const POLICIES = {
@@ -67,6 +67,7 @@ function buildAgentPrompt({ domain, config, settings, list, message, current, ca
         '- search: quiere ver varios de un tipo; query es la palabra tal como aparece en los nombres del catálogo.',
         '- remove_from_cart y set_quantity: product es el del carrito. show_cart, checkout (quiere pagar), clear_cart (vaciar) y offers (pide ofertas).',
         '- Si hay varios posibles y no sabes cuál, usa answer, pregunta cuál y pon sus números en options.',
+        '- human: tiene una queja o reclamo, un problema con un pedido, o pide hablar con una persona, asesor o dueño.',
         '- answer: todo lo demás.',
         'product y options llevan el código entre corchetes del CATÁLOGO. Los números que dice el cliente son medidas, modelos o cantidades, nunca códigos. En reply nunca escribas códigos: nombra los productos.',
         'reply: en el idioma del cliente (lang es su código), 1 a 3 frases, natural, cercana y sin Markdown. Invita a comprar sin insistir.',
@@ -169,6 +170,7 @@ function runDecision(decision, { list, products, current, settings, config, mess
             const query = String(decision.query || '').trim().slice(0, 60).toLowerCase();
             return { reply, ...(query ? { action: { type: 'navigate', path: `/search?q=${encodeURIComponent(query)}`, label: `Resultados para «${query}»`, collapse: false } } : {}) };
         }
+        case 'human': return { handoff: true };
         case 'remove_from_cart': return command('remove', { ids });
         case 'set_quantity': return command('set-qty', { ids, qty: quantity });
         case 'show_cart': return command('show-cart');

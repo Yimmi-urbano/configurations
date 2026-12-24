@@ -12,7 +12,9 @@ const { createPlatformAuth } = require('../middlewares/platformAuthMiddleware');
 const { createStoreOwnerMiddleware } = require('../middlewares/storeOwnerMiddleware');
 const { createTelegram } = require('../services/chatbot/telegram');
 const { createDiscounts } = require('../services/chatbot/discounts');
-const { findAction, actionFromReply, findShopAction, offerFor, detailsFor, fixTypos, applyStockRules } = require('../services/chatbot/actions');
+const { createConversations } = require('../services/chatbot/conversations');
+const { searchProducts } = require('../services/chatbot/knowledge');
+const { priceOf, findAction, actionFromReply, findShopAction, offerFor, detailsFor, fixTypos, applyStockRules } = require('../services/chatbot/actions');
 const { shortlist, buildAgentPrompt, parseDecision, runDecision } = require('../services/chatbot/agent');
 const { text, profileOf, readProfile } = require('../services/chatbot/botProfile');
 
@@ -52,6 +54,7 @@ function createChatbotRouter(options = {}) {
     const telegram = options.telegram || createTelegram({ getToken: telegramToken, fetcher });
     const discounts = createDiscounts({ store, telegram, now: options.now });
     const quota = createQuota({ store, now: options.now });
+    const conversations = createConversations({ store, telegram, now: options.now, lookup: options.lookup });
     const packages = readPackages(options.packages ?? process.env.CHATBOT_CREDIT_PACKAGES);
     const salesWhatsapp = String(options.salesWhatsapp ?? process.env.CHATBOT_SALES_WHATSAPP ?? '').replace(/\D/g, '') || null;
     const router = express.Router();
@@ -71,6 +74,20 @@ function createChatbotRouter(options = {}) {
         if (!DOMAIN_PATTERN.test(domain)) return res.status(400).json({ status: false, message: 'Dominio no válido.' });
         req.domain = domain;
         return next();
+    };
+
+    const sessionOf = (value) => {
+        const session = text(value, 64);
+        return session.length >= 16 ? session : '';
+    };
+
+    const identify = (req, session) => conversations.identify({ domain: req.domain, session, context: req.body?.context, ip: req.ip, agent: req.headers['user-agent'] })
+        .catch((error) => console.error('Visitante:', error.message));
+
+    const activeBot = async (domain) => {
+        const [settings, account] = await Promise.all([store.getSettings(domain), store.getAccount(domain)]);
+        if (!account?.allowed || !settings?.enabled) throw fail('El chat no está disponible en esta tienda.', 404);
+        return { settings, account };
     };
 
     const usageOf = async (domain) => {
@@ -263,8 +280,28 @@ function createChatbotRouter(options = {}) {
         if (!allow(`ip:${req.ip}:${req.domain}`, 10, 60000)) throw fail('Vas muy rápido. Espera un momento.', 429);
         const [settings, account] = await Promise.all([store.getSettings(req.domain), store.getAccount(req.domain)]);
         if (!account?.allowed || !settings?.enabled) throw fail('El chat no está disponible en esta tienda.', 404);
-        const send = (reply) => res.json({ status: true, data: { reply } });
-        const canned = cannedReply(message, settings);
+        const session = sessionOf(req.body.session);
+        if (session) await identify(req, session);
+        // Guarda el intercambio sin demorar ni romper la respuesta.
+        const remember = (data) => {
+            if (!session) return;
+            const said = data.reply || data.command?.say || data.choices?.join(' · ') || '';
+            conversations.append(req.domain, session, [conversations.entry('user', message), ...(said ? [conversations.entry('assistant', said.slice(0, 900))] : [])])
+                .catch((error) => console.error('Historial:', error.message));
+        };
+        const send = (reply) => {
+            remember({ reply });
+            return res.json({ status: true, data: { reply } });
+        };
+        const conversation = session ? await store.getConversation(req.domain, session) : null;
+        const live = conversations.modeOf(conversation) === 'human';
+        // Mientras atiende una persona no se usa la IA; los botones de la tienda siguen funcionando.
+        const forAgent = async () => {
+            await conversations.append(req.domain, session, [conversations.entry('user', message)], { unread: 1 });
+            return res.json({ status: true, data: { reply: '', live: { since: new Date(conversation.requestedAt).toISOString() } } });
+        };
+        if (live && req.body.button !== true) return forAgent();
+        const canned = live ? null : cannedReply(message, settings);
         if (canned) return send(canned);
         // Evita que un solo visitante (o un robot) consuma el cupo de la tienda.
         if (!allow(`ip-day:${req.ip}:${req.domain}`, 60, 86400000)) throw fail('Llegaste al máximo de consultas de hoy.', 429);
@@ -298,12 +335,14 @@ function createChatbotRouter(options = {}) {
             if (data.action?.type === 'navigate' && /^\/(product\/|search\?)/.test(data.action.path)) {
                 quota.track(req.domain, config?.timeZone, 'searches').catch((error) => console.error('Búsquedas:', error.message));
             }
+            remember(data);
             return res.json({ status: true, data });
         };
         if (req.body.button === true) {
             const data = byRules();
             if (data) return answerWith(data);
         }
+        if (live) return forAgent();
 
         const ticket = await quota.reserve(req.domain, config?.timeZone);
         if (!ticket) {
@@ -340,6 +379,10 @@ function createChatbotRouter(options = {}) {
             const decision = parseDecision(answer.reply.text);
             if (decision) {
                 const data = runDecision(decision, { list, products, current, settings, config, message, lastReply });
+                if (data.handoff) {
+                    if (!session || !allow(`human:${req.ip}:${req.domain}`, 5, 3600000)) return answerWith({ reply: 'Escríbenos por WhatsApp y te atiende una persona.' });
+                    return res.json({ status: true, data: await conversations.handoff({ domain: req.domain, session, settings, config, message }) });
+                }
                 if (!data.discountRequest) return answerWith(data);
                 // Cada aviso llega al teléfono del dueño: se limita por visitante y por tienda.
                 if (!allow(`discount:${req.ip}:${req.domain}`, 3, 3600000) || !allow(`discount-day:${req.domain}`, 100, 86400000)) {
@@ -356,6 +399,81 @@ function createChatbotRouter(options = {}) {
             await quota.refund(ticket);
             throw error;
         }
+    }));
+
+    router.post('/public/handoff', withDomain, handle(async (req, res) => {
+        const session = sessionOf(req.body?.session);
+        if (!session) throw fail('Sesión no válida.');
+        if (!allow(`human:${req.ip}:${req.domain}`, 5, 3600000)) throw fail('Ya pediste un asesor varias veces. Escríbenos por WhatsApp.', 429);
+        const { settings } = await activeBot(req.domain);
+        const config = await store.getConfig(req.domain);
+        await identify(req, session);
+        res.json({ status: true, data: await conversations.handoff({ domain: req.domain, session, settings, config }) });
+    }));
+
+    router.get('/public/conversation', withDomain, handle(async (req, res) => {
+        const session = sessionOf(req.query.session);
+        if (!session) throw fail('Sesión no válida.');
+        if (!allow(`poll:${req.ip}:${req.domain}`, 60, 60000)) throw fail('Demasiadas consultas.', 429);
+        res.json({ status: true, data: await conversations.updates({ domain: req.domain, session, after: text(req.query.after, 30), page: text(req.query.page, 200) }) });
+    }));
+
+    router.post('/public/resume', withDomain, handle(async (req, res) => {
+        const session = sessionOf(req.body?.session);
+        const found = session ? await store.getConversation(req.domain, session) : null;
+        if (found) await store.updateConversation(req.domain, String(found._id), { mode: 'bot' });
+        res.json({ status: true });
+    }));
+
+    // Bandeja del dueño de la tienda.
+    const found = (data) => {
+        if (!data) throw fail('Conversación no encontrada.', 404);
+        return data;
+    };
+
+    router.get('/conversations', withDomain, requireOwner, handle(async (req, res) => {
+        res.json({ status: true, data: await conversations.list(req.domain) });
+    }));
+
+    router.get('/conversations/products', withDomain, requireOwner, handle(async (req, res) => {
+        // El dueño necesita el stock al día: aquí el catálogo se guarda solo unos segundos.
+        const listed = (await catalog.getProducts(req.domain, 15000).catch(() => [])).filter((product) => product.slug);
+        const query = text(req.query.q, 80);
+        const config = await store.getConfig(req.domain);
+        const symbol = config?.catalogo?.currency?.symbol || 'S/';
+        const data = searchProducts(listed, query).map((product) => {
+            const price = priceOf(product).final;
+            const image = Array.isArray(product.image_default) ? product.image_default[0] : product.image_default;
+            // null: la tienda no controla el stock de este producto o depende de la variación.
+            const counted = product.type_product !== 'variable' && product.inventory?.tracked !== false;
+            const stock = counted ? Number(product.stock) || 0 : null;
+            // Si la tienda oculta los agotados, no se le puede mostrar al cliente.
+            const hidden = stock !== null && stock <= 0 && config?.catalogo?.stock?.show_out_of_stock_products === false;
+            return { slug: product.slug, title: product.title.trim(), image: image || null, price: price > 0 ? `${symbol} ${price.toFixed(2)}` : null, stock, hidden };
+        });
+        res.json({ status: true, data });
+    }));
+
+    router.get('/conversations/:id', withDomain, requireOwner, handle(async (req, res) => {
+        res.json({ status: true, data: found(await conversations.read(req.domain, req.params.id)) });
+    }));
+
+    router.post('/conversations/:id/messages', withDomain, requireOwner, handle(async (req, res) => {
+        const content = text(req.body?.text, 900);
+        const slug = text(req.body?.product, 200);
+        const config = await store.getConfig(req.domain);
+        const product = slug ? applyStockRules(await catalog.getProducts(req.domain), config).find((item) => item.slug === slug) : null;
+        if (slug && !product) throw fail('Ese producto ya no está en tu catálogo.', 404);
+        if (!content && !product) throw fail('Escribe un mensaje.');
+        res.json({ status: true, data: found(await conversations.reply({ domain: req.domain, id: req.params.id, content, product, symbol: config?.catalogo?.currency?.symbol })) });
+    }));
+
+    router.post('/conversations/:id/take', withDomain, requireOwner, handle(async (req, res) => {
+        res.json({ status: true, data: found(await conversations.take(req.domain, req.params.id)) });
+    }));
+
+    router.post('/conversations/:id/release', withDomain, requireOwner, handle(async (req, res) => {
+        res.json({ status: true, data: found(await conversations.release(req.domain, req.params.id)) });
     }));
 
     router.get('/public/discount/:id', withDomain, handle(async (req, res) => {

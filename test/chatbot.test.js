@@ -53,6 +53,7 @@ function memoryStore() {
     return {
         data,
         usage,
+        chats: new Map(),
         getAccount: async (domain) => accounts.get(domain) || null,
         getUsage: async (domain, month) => usage.get(domain + month) || null,
         addEvent: async (domain, month, field, amount = 1) => { const current = row(domain, month); current[field] = (current[field] || 0) + amount; },
@@ -83,6 +84,17 @@ async function startApp() {
     const calls = [];
     const store = {
         ...memory,
+        getConversation: async (domain, session) => memory.chats.get(domain + session) || null,
+        findConversation: async (domain, id) => [...memory.chats.values()].find((item) => item._id === id && item.domain === domain) || null,
+        listConversations: async (domain) => [...memory.chats.values()].filter((item) => item.domain === domain),
+        updateConversation: async (domain, id, patch) => { Object.assign([...memory.chats.values()].find((item) => item._id === id), patch); },
+        appendMessages: async (domain, session, messages, set, unread) => {
+            const item = memory.chats.get(domain + session) || { session, _id: `c${memory.chats.size + 1}`, domain, session, mode: 'bot', unread: 0, messages: [] };
+            memory.chats.set(domain + session, item);
+            Object.assign(item, set);
+            item.messages.push(...messages);
+            item.unread += unread;
+        },
         getSettings: async (domain) => data.get(domain) || null,
         saveSettings: async (domain, value) => { data.set(domain, { domain, ...value }); return data.get(domain); },
         getConfig: async () => ({ title: 'Tienda Demo', address: 'Av. Uno 123' }),
@@ -97,7 +109,7 @@ async function startApp() {
     };
     const app = express();
     app.use(express.json());
-    app.use('/api/chatbot', createChatbotRouter({ store, fetcher, secret: 'x'.repeat(40), adminKey: 'a'.repeat(40), domainsUrl: 'http://domains', productsUrl: 'http://products' }));
+    app.use('/api/chatbot', createChatbotRouter({ store, fetcher, lookup: async () => ({ city: 'Lima', country: 'PE' }), secret: 'x'.repeat(40), adminKey: 'a'.repeat(40), domainsUrl: 'http://domains', productsUrl: 'http://products' }));
     const server = app.listen(0);
     const base = `http://127.0.0.1:${server.address().port}/api/chatbot`;
     const call = async (path, { method = 'GET', body, token = 'bueno', domain = 'demo.pe', adminKey } = {}) => {
@@ -208,4 +220,66 @@ test('cuenta los productos que el bot busca y las unidades que van al carrito', 
     const [row] = [...memory.usage.values()];
     assert.strictEqual(row.searches, 1);
     assert.strictEqual(row.cartAdds, 7);
+});
+
+test('el cliente pide un asesor, el dueño le envía un producto y la IA se calla', async (t) => {
+    const { server, call, calls, memory } = await startApp();
+    t.after(() => server.close());
+    await setStore(call);
+    const session = 'sesion-de-prueba-0001';
+    const post = (path, body) => call(path, { method: 'POST', token: null, body });
+
+    const asked = await post('/public/handoff', { session });
+    assert.ok(asked.body.data.live.since);
+
+    const before = calls.length;
+    const silent = await post('/public/chat', { session, message: 'mi pedido llegó roto' });
+    assert.strictEqual(silent.body.data.reply, '');
+    assert.strictEqual(calls.length, before);
+
+    assert.strictEqual((await call('/conversations', { token: null })).status, 401);
+    const [item] = (await call('/conversations')).body.data;
+    assert.strictEqual(item.mode, 'human');
+    assert.strictEqual(item.unread, 2);
+    assert.strictEqual(item.waiting, true);
+    assert.strictEqual(item.visitor.city, null);
+    assert.strictEqual(item.visitor.visits, 1);
+    assert.strictEqual(item.code, '0001');
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const answered = await call(`/conversations/${item.id}/messages`, { method: 'POST', body: { product: 'molde' } });
+    assert.strictEqual(answered.status, 200);
+
+    const news = (await call(`/public/conversation?session=${session}&after=${asked.body.data.live.since}`, { token: null })).body.data;
+    assert.strictEqual(news.mode, 'human');
+    assert.strictEqual(news.messages.at(-1).action.path, '/product/molde');
+    assert.deepStrictEqual(news.messages.at(-1).choices, ['Agregar Molde de tarta']);
+
+    const added = await post('/public/chat', { session, message: 'Agregar Molde de tarta', button: true });
+    assert.strictEqual(added.body.data.action.type, 'add-to-cart');
+
+    await call(`/conversations/${item.id}/release`, { method: 'POST' });
+    assert.strictEqual(memory.chats.values().next().value.mode, 'bot');
+    const last = async () => (await call(`/public/conversation?session=${session}&after=`, { token: null })).body.data.messages.at(-1);
+    assert.match((await last()).content, /asistente virtual continúa/);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await call(`/conversations/${item.id}/take`, { method: 'POST' });
+    assert.strictEqual((await last()).notice, true);
+    assert.strictEqual(memory.chats.values().next().value.mode, 'human');
+    assert.strictEqual((await call('/public/conversation?session=corta', { token: null })).status, 400);
+});
+
+test('sin respuesta del dueño el cliente vuelve con el asistente', () => {
+    const { createConversations } = require('../services/chatbot/conversations');
+    const conversations = createConversations({ store: {}, telegram: {}, now: () => 10 * 3600000 });
+    assert.strictEqual(conversations.modeOf({ mode: 'human', requestedAt: new Date(10 * 3600000 - 60000) }), 'human');
+    assert.strictEqual(conversations.modeOf({ mode: 'human', requestedAt: new Date(0) }), 'bot');
+});
+
+test('el buscador encuentra por partes de palabra, sin tildes y en cualquier orden', () => {
+    const { searchProducts } = require('../services/chatbot/knowledge');
+    const products = [{ title: 'Molde para cachito grande' }, { title: 'Termómetro digital' }, { title: 'Set de moldes' }];
+    assert.deepStrictEqual(searchProducts(products, 'mol').map((item) => item.title), ['Molde para cachito grande', 'Set de moldes']);
+    assert.deepStrictEqual(searchProducts(products, 'gran cach'), [products[0]]);
+    assert.deepStrictEqual(searchProducts(products, 'termome'), [products[1]]);
 });
