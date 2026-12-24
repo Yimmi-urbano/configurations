@@ -85,9 +85,9 @@ function createCatalog({ productsUrl, fetcher = fetch, now = Date.now }) {
         return products;
     }
 
-    async function getProducts(domain) {
+    async function getProducts(domain, maxAge = PRODUCT_CACHE_MS) {
         const cached = cache.get(domain);
-        if (cached && now() - cached.at < PRODUCT_CACHE_MS) return cached.products;
+        if (cached && now() - cached.at < maxAge) return cached.products;
         try {
             const products = await download(domain);
             cache.set(domain, { at: now(), products });
@@ -101,4 +101,13 @@ function createCatalog({ productsUrl, fetcher = fetch, now = Date.now }) {
     return { getProducts };
 }
 
-module.exports = { keywords, rankProducts, cannedReply, createCatalog, relevantNotes };
+// Para buscar mientras se escribe: cada trozo puede ser parte de una palabra, en cualquier orden.
+function searchProducts(products, query, limit = 8) {
+    const parts = normalize(query).split(/\s+/).filter(Boolean);
+    const matches = products.filter((product) => parts.every((part) => normalize(product.title).includes(part)));
+    // Primero los que empiezan como se escribió.
+    const starts = (product) => Number(normalize(product.title).trim().startsWith(parts[0] || ''));
+    return matches.sort((a, b) => starts(b) - starts(a)).slice(0, limit);
+}
+
+module.exports = { searchProducts, keywords, rankProducts, cannedReply, createCatalog, relevantNotes };

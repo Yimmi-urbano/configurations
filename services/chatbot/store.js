@@ -4,10 +4,12 @@ const ChatbotAccount = require('../../models/chatbotAccount');
 const ChatbotPlatform = require('../../models/chatbotPlatform');
 const ChatbotUsage = require('../../models/chatbotUsage');
 const ChatbotDiscount = require('../../models/chatbotDiscount');
+const ChatbotConversation = require('../../models/chatbotConversation');
 const ConfigDataSchema = require('../../models/configData');
 
 const getConfigModel = () => mongoose.models.Config || mongoose.model('Config', ConfigDataSchema, 'configuration');
 
+const conversationById = (domain, id) => (mongoose.isValidObjectId(id) ? { _id: id, domain } : null);
 const usageKey = (domain, month) => ({ domain, month });
 const addUsage = (domain, month, inc) => ChatbotUsage.updateOne(usageKey(domain, month), { $inc: inc }, { upsert: true });
 
@@ -33,6 +35,16 @@ module.exports = {
     },
     addTokens: (domain, month, { inputTokens = 0, outputTokens = 0 }) => addUsage(domain, month, { inputTokens, outputTokens }),
     addEvent: (domain, month, field, amount = 1) => addUsage(domain, month, { [field]: amount }),
+    getConversation: (domain, session) => ChatbotConversation.findOne({ domain, session }).lean(),
+    findConversation: (domain, id) => (conversationById(domain, id) ? ChatbotConversation.findOne(conversationById(domain, id)).lean() : null),
+    listConversations: (domain) => ChatbotConversation.find({ domain, 'messages.0': { $exists: true } }, { messages: { $slice: -1 } }).sort({ updatedAt: -1 }).limit(100).lean(),
+    updateConversation: (domain, id, patch) => ChatbotConversation.updateOne(conversationById(domain, id), { $set: patch }),
+    // Se conservan los últimos 200 mensajes de cada visitante.
+    appendMessages: async (domain, session, messages, set, unread) => {
+        const update = { $set: set, ...(messages.length ? { $push: { messages: { $each: messages, $slice: -200 } } } : {}), ...(unread ? { $inc: { unread } } : {}) };
+        await ChatbotConversation.updateOne({ domain, session }, update, { upsert: true })
+            .catch((error) => (error.code === 11000 ? ChatbotConversation.updateOne({ domain, session }, update) : Promise.reject(error)));
+    },
     listAccounts: () => ChatbotAccount.find().lean(),
     listUsage: (months) => ChatbotUsage.find({ month: { $in: months } }).lean(),
     // Devuelve false si la referencia de pago ya se había registrado.
