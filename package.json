@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "start": "node app.js",
+    "start:chatbot": "node chatbot.js",
     "test": "node --test"
   },
   "author": "",
