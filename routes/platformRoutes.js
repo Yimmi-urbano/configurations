@@ -1,7 +1,7 @@
 const express = require('express');
 const { createPlatformAuth } = require('../middlewares/platformAuthMiddleware');
 const { createStoreRepository } = require('../repositories/storeRepository');
-const { createRateLimiter } = require('../services/chatbot/rateLimit');
+const { createRateLimiter } = require('../utils/rateLimit');
 const { listStores } = require('../services/platform/listStores');
 
 function createPlatformRouter(options = {}) {
