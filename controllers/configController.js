@@ -49,6 +49,7 @@ exports.getDashboardSummary = async (req, res) => {
         const summary = await getDashboardSummary({
             domain: req.domain,
             query: req.query,
+            authorization: req.headers.authorization,
         });
 
         res.status(200).json({ status: true, data: summary });

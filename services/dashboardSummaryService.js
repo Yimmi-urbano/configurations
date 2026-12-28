@@ -8,13 +8,13 @@ const { getHomePageTraffic, getTopProductPages } = require('./googleAnalyticsSer
 const topViewedProductsCache = new Map();
 const TOP_VIEWED_PRODUCTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
-async function getDashboardSummary({ domain, query, fetcher = fetch, now = new Date() }) {
+async function getDashboardSummary({ domain, query, authorization, fetcher = fetch, now = new Date() }) {
     const timeZone = await getDomainTimeZone(domain);
     const range = parseDateRange(query, now, timeZone);
     const previousRange = getPreviousRange(range);
     const annualRange = getAnnualRange(range.end);
     const pagePath = parsePagePath(query.pagePath);
-    const orders = await getOrders(domain, fetcher);
+    const orders = await getOrders(domain, fetcher, authorization);
     const currentOrders = orders.filter((order) => isWithinRange(order.createdAt, range));
     const previousOrders = orders.filter((order) => isWithinRange(order.createdAt, previousRange));
     const annualOrders = orders.filter((order) => isWithinRange(order.createdAt, annualRange));
@@ -91,24 +91,24 @@ async function getTrafficSummary({ domain, range, previousRange, pagePath }) {
     }
 }
 
-async function getOrders(domain, fetcher) {
-    const firstPage = await fetchOrderPage(domain, 1, fetcher);
+async function getOrders(domain, fetcher, authorization) {
+    const firstPage = await fetchOrderPage(domain, 1, fetcher, authorization);
     const totalPages = Math.max(1, Number(firstPage.pagination?.totalPages) || 1);
     const pages = await Promise.all(
-        Array.from({ length: totalPages - 1 }, (_, index) => fetchOrderPage(domain, index + 2, fetcher)),
+        Array.from({ length: totalPages - 1 }, (_, index) => fetchOrderPage(domain, index + 2, fetcher, authorization)),
     );
 
     return [firstPage, ...pages].flatMap((page) => page.data);
 }
 
-async function fetchOrderPage(domain, page, fetcher) {
+async function fetchOrderPage(domain, page, fetcher, authorization) {
     const url = new URL(ORDERS_API_URL);
     url.searchParams.set('page', String(page));
     url.searchParams.set('limit', '100');
 
     let response;
     try {
-        response = await fetcher(url, { headers: { domain } });
+        response = await fetcher(url, { headers: { domain, ...(authorization ? { Authorization: authorization } : {}) } });
     } catch {
         throw createHttpError(502, 'No se pudo conectar con el servicio de pedidos.');
     }
