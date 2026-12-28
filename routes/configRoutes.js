@@ -2,6 +2,10 @@ const express = require('express');
 const router = express.Router();
 const configController = require('../controllers/configController');
 const { checkDomainHeader } = require('../middlewares/domainMiddleware');
+const { createStoreOwnerMiddleware } = require('../middlewares/storeOwnerMiddleware');
+
+// El panel de ventas muestra datos de clientes: exige el token del dueño de la tienda.
+const requireOwner = createStoreOwnerMiddleware({ domainsUrl: process.env.AUTH_DOMAINS_URL || 'https://api-domain.creceidea.pe/domains/my/domain' });
 
 
 router.post('/banners', checkDomainHeader, configController.addBanner);
@@ -26,9 +30,9 @@ router.get('/configurations', checkDomainHeader, configController.getConfigByDom
 router.get('/configurations/time-zone', checkDomainHeader, configController.getTimeZone);
 router.put('/configurations/time-zone', checkDomainHeader, configController.updateTimeZone);
 router.get('/list/owner',  configController.getConfigByOwner);
-router.get('/dashboard/summary', checkDomainHeader, configController.getDashboardSummary);
-router.get('/dashboard/top-customers', checkDomainHeader, configController.getTopCustomers);
-router.get('/dashboard/top-viewed-products', checkDomainHeader, configController.getTopViewedProducts);
+router.get('/dashboard/summary', checkDomainHeader, requireOwner, configController.getDashboardSummary);
+router.get('/dashboard/top-customers', checkDomainHeader, requireOwner, configController.getTopCustomers);
+router.get('/dashboard/top-viewed-products', checkDomainHeader, requireOwner, configController.getTopViewedProducts);
 
 router.post('/configurations/create', checkDomainHeader, configController.createConfig);
 
