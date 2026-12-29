@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const connectDB = require('./config/db');
 const configRoutes = require('./routes/configRoutes');
+const { createIntegrationRouter } = require('./routes/integrationRoutes');
 const { createPlatformRouter } = require('./routes/platformRoutes');
 
 const localEnvPath = path.resolve(__dirname, '.env');
@@ -24,6 +25,7 @@ app.use(cors());
 app.use(bodyParser.json());
 
 app.use('/api/platform', createPlatformRouter());
+app.use('/api', createIntegrationRouter());
 app.use('/api', configRoutes);
 
 app.listen(port, () => {
