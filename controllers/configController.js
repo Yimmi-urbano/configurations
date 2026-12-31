@@ -270,7 +270,10 @@ exports.getConfigByDomain = async (req, res) => {
             return res.status(404).json({ status: false, message: 'Configuration not found' });
         }
 
-        res.status(200).json([config]);
+        // El estado de la tienda lo calcula api-auth; el catálogo lo necesita al renderizar.
+        const store = await mongoose.connection.collection('domains').findOne({ domain: req.domain }, { projection: { status: 1 } });
+
+        res.status(200).json([{ ...config.toJSON(), store_status: store?.status || 'active' }]);
     } catch (err) {
         res.status(500).json({ status: false, message: err.message });
     }
